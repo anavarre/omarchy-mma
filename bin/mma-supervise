@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# mma-supervise DEADLINE GRACE COMMAND [ARG...]
+#
+# Runs COMMAND with DEADLINE seconds in all, and makes sure that when this
+# invocation is over, nothing it started is left running. Every signal sent
+# here goes to this invocation's own process group, by a process that is a
+# member of it at the time, or to its own unreaped children: never to a group or
+# process id held from before, which could by then belong to something else.
+#
+# - This script leads a process group (and session) of its own, which COMMAND
+#   and everything it starts join.
+# - A guard joins the group too. It holds the only read end of a pipe whose only
+#   write end is held here, and does nothing until that pipe closes, which
+#   happens exactly when this script is gone, however it went: it exited, or it
+#   was killed (SIGKILL included, by the shell's watchdog or because the shell
+#   itself went). The guard then sends SIGKILL to the group it is still a member
+#   of, ending whatever the invocation left behind, and itself.
+# - Past DEADLINE every process in the group but this script and the guard gets
+#   SIGTERM; if COMMAND is still there GRACE seconds later, this script exits
+#   and the guard ends the group with SIGKILL.
+#
+# Exit status: COMMAND's own; 124 if it ended after the SIGTERM; 137 if it had
+# to be killed; 125 if this script could not set itself up.
+# A process that leaves the group of its own accord (setsid) is beyond reach,
+# as it would be for timeout(1).
+set -u
+
+[ $# -ge 3 ] || { echo "usage: mma-supervise DEADLINE GRACE COMMAND [ARG...]" >&2; exit 125; }
+deadline=$1 grace=$2
+shift 2
+[[ $deadline =~ ^[1-9][0-9]{0,5}$ && $grace =~ ^[1-9][0-9]{0,3}$ ]] || { echo "mma-supervise: bad deadline or grace" >&2; exit 125; }
+
+# Lead a group of our own, unless this process leads one already. setsid(1)
+# then calls setsid() in place: it forks only for a caller that leads a group,
+# which this one does not, so the pid the caller holds stays the supervisor's.
+# Checked again after, all the same, rather than run unsupervised.
+pgid() { local s; read -r s < /proc/$$/stat || return 1; s=${s##*) }; set -- $s; printf '%s' "$3"; }
+if [ "$(pgid)" != "$$" ]; then
+  [ -z "${MMA_SUPERVISE_SETSID:-}" ] || { echo "mma-supervise: cannot lead a process group" >&2; exit 125; }
+  MMA_SUPERVISE_SETSID=1 exec /usr/bin/setsid -- /usr/bin/bash "$0" "$deadline" "$grace" "$@"
+  exit 125
+fi
+unset MMA_SUPERVISE_SETSID
+
+# The guard. It ignores SIGTERM, so the deadline's SIGTERM to the group passes
+# it by, and keeps none of the caller's output pipes open, so a reader waiting
+# for the end of the output is not held up by it.
+#
+# Bash closes the pipe a moment before this script is actually gone, so after
+# the end of the pipe the guard waits for that too: until it is no longer this
+# script's child. It reads its own parent from its own /proc entry, which is
+# always its own.
+supervisor=$$
+coproc GUARD {
+  trap '' TERM INT HUP
+  read -r _
+  while :; do
+    read -r stat < "/proc/$BASHPID/stat" || break
+    stat=${stat##*) }
+    set -- $stat
+    [ "$2" = "$supervisor" ] || break
+    sleep 0.02
+  done
+  kill -KILL 0
+} > /dev/null 2>&1
+life=${GUARD[1]} unused=${GUARD[0]}
+exec {unused}<&-
+
+# COMMAND must not inherit the pipe's write end, or the guard would wait for it
+# too: bash keeps coprocess descriptors out of later commands, and this closes
+# it there explicitly all the same.
+"$@" {life}>&- &
+cmd=$!
+sleep "$deadline" {life}>&- &
+timer=$!
+
+wait -n -p done "$cmd" "$timer"
+status=$?
+if [ "${done:-}" = "$cmd" ]; then
+  # $timer is an unreaped child: its pid cannot have been reused.
+  kill "$timer" 2> /dev/null
+  exit "$status"
+fi
+
+# Deadline. Ignore SIGTERM here first: this script is in the group too.
+trap '' TERM
+kill -TERM 0 2> /dev/null
+sleep "$grace" {life}>&- &
+timer=$!
+wait -n -p done "$cmd" "$timer"
+if [ "${done:-}" = "$cmd" ]; then
+  kill "$timer" 2> /dev/null
+  exit 124
+fi
+exit 137

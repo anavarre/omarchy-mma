@@ -186,12 +186,15 @@ what it accepts back are both bounded:
   still. Every open-ended match in the parsers is bounded, so a page built to
   stall them (Wikipedia's are editable by anyone) costs milliseconds, not minutes.
 - Each `bin/mma-api` command has five minutes in all, whatever its requests
-  do (`BoundedProcess.qml`). It runs under `timeout` in a process group of its
-  own: past the deadline every process in it gets SIGTERM, then SIGKILL, and
-  anything still left in the group after a failed run is killed too. A command
-  that cannot even start, or never ends, still settles: the list stops
-  loading, the card falls back to start times, and the next one in the queue
-  goes ahead. What a timed-out command printed is never parsed.
+  do (`BoundedProcess.qml`). It runs under `bin/mma-supervise`, in a process
+  group of its own that the supervisor owns: past the deadline every process
+  in it gets SIGTERM, then SIGKILL. When the run is over, however it ended
+  (even with the supervisor itself killed), a guard inside the group kills
+  whatever is left in it; nothing ever signals a group or process id that may
+  no longer belong to the run. A command that cannot even start, or never
+  ends, still settles: the list stops loading, the card falls back to start
+  times, and the next one in the queue goes ahead. What a timed-out command
+  printed is never parsed.
 - The two cache files are read in a separate process, at most 4 MB and 10
   seconds each; a file over that is ignored whole, as if it were missing. They
   are only ever written from the shell, never read there.
@@ -212,7 +215,8 @@ tests/run
 
 Runs `Model.js` against saved Wikipedia responses in `tests/fixtures/` and against
 responses in the shape of ESPN's, ufc.com's, pflmma.com's, aresfighting.com's and
-Sherdog's, which `tests/fixtures.js` writes from invented data, and checks `bin/mma-api`'s argument handling, `bin/mma-paste`'s byte and time caps
+Sherdog's, which `tests/fixtures.js` writes from invented data, and checks `bin/mma-api`'s argument handling, that `bin/mma-supervise` bounds a
+command in time and leaves nothing it started running, `bin/mma-paste`'s byte and time caps
 against a fake `wl-paste`, and, with `qmltestrunner` (`qt6-declarative`)
 installed, that real paste keys and clicks in the search box never reach Qt's
 native paste. No network or display needed.

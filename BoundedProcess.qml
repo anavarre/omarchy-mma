@@ -8,20 +8,19 @@ import Quickshell.Io
 // - it never starts: Quickshell then reports only running going false, with
 //   neither started nor exited, so a caller waiting on exited would wait for
 //   good. That run settles with exit code -1;
-// - it outlives its deadline. The command runs under timeout(1), which puts it
-//   in a process group of its own: at `deadline` seconds the whole group (bash,
-//   its subshells, every curl) gets SIGTERM, and timeout exits 124 once the
-//   command is gone. If it is still there `killAfter` seconds later, the whole
-//   group gets SIGKILL, timeout included: Quickshell then sees a crash, which
-//   past the deadline counts as timed out too. Should even that not end the
-//   run, the watchdog here settles it as timed out.
-// timeout(1) stops at its own command: a descendant that survives the TERM is
-// left behind once the command is gone. So whenever a run fails or times out,
-// its whole group is sent SIGKILL as well. A process group id is never reused
-// while any member is alive, so this can only reach what the run left behind;
-// orphans are reaped by init (or the session's subreaper). A run still going
-// when this object is destroyed (plugin unloaded, shell stopped) gets the
-// same SIGKILL to its group.
+// - it outlives its deadline. The command runs under bin/mma-supervise, which
+//   gives each run a process group of its own and owns it: at `deadline`
+//   seconds every process in it (bash, its subshells, every curl) gets SIGTERM,
+//   and the run exits 124 once the command is gone. If it is still there
+//   `killAfter` seconds later, the run exits 137 and the whole group gets
+//   SIGKILL. Should even that not end the run, the watchdog here settles it as
+//   timed out, and kills the supervisor.
+// Whatever the run left behind is ended by the supervisor's own guard, a member
+// of the run's group, as soon as the supervisor is gone, however it went: it
+// exited, it was killed by the watchdog, or Qt killed it because this object
+// was destroyed (plugin unloaded, shell stopped) or the shell itself went. So
+// nothing here ever signals a process group, or a process id once its process
+// may have been reaped: only the supervisor, through Quickshell, while it runs.
 // A run that has settled is over for its caller: whatever it reports later
 // (a late exit, its output) is ignored, and a timed-out run's output is never
 // to be parsed: it may be cut anywhere. Start runs with launch(), never by
@@ -37,10 +36,8 @@ Process {
   property int settledRun: 0
   // A run the watchdog gave up on: settled while it may still be running.
   property int abandonedRun: 0
-  // The process group of the current run: timeout(1)'s pid, which leads it.
-  property int group: 0
-  // When the current run was launched, in ms since the epoch.
-  property real launchedAt: 0
+
+  readonly property string supervisor: decodeURIComponent(String(Qt.resolvedUrl("bin/mma-supervise")).replace(/^file:\/\//, ""))
 
   signal settled(int exitCode, bool timedOut)
   // An abandoned run is finally gone. A queue that would not start the next run
@@ -52,15 +49,9 @@ Process {
 
   function launch(argv) {
     proc.run++
-    proc.group = 0
-    proc.launchedAt = Date.now()
-    proc.command = ["/usr/bin/timeout", "--kill-after=" + proc.killAfter, String(proc.deadline)].concat(argv)
+    proc.command = ["/usr/bin/bash", proc.supervisor, String(proc.deadline), String(proc.killAfter)].concat(argv)
     proc.watchdog.restart()
     proc.running = true
-  }
-
-  function killGroup() {
-    if (proc.group > 1) Quickshell.execDetached(["/usr/bin/kill", "-KILL", "--", "-" + proc.group])
   }
 
   function settle(r, exitCode, timedOut) {
@@ -70,22 +61,11 @@ Process {
     proc.settled(exitCode, timedOut)
   }
 
-  onStarted: proc.group = Number(proc.processId) || 0
-
-  // Unloading the plugin or stopping the shell mid-run destroys this object,
-  // and with it the watchdog; Qt then kills timeout(1) alone, and its
-  // parent-death signal reaches only the command it runs, not what that
-  // started. So the whole group goes first. Only while timeout(1) still runs:
-  // it leads the group, so the id cannot have been reused yet.
-  Component.onDestruction: if (proc.running) proc.killGroup()
-
   onExited: function(exitCode, exitStatus) {
     // A crashed process has no exit code worth reading (0 is QProcess.NormalExit).
+    // The supervisor never crashes of its own accord: only a kill from outside.
     var code = exitStatus === 0 ? exitCode : -1
-    if (code !== 0) proc.killGroup()
-    // timeout(1) killed by its own SIGKILL to the group: a crash, not exit 137.
-    var late = code === -1 && Date.now() - proc.launchedAt >= proc.deadline * 1000
-    proc.settle(proc.run, late ? 137 : code, code === 124 || code === 137 || late)
+    proc.settle(proc.run, code, code === 124 || code === 137)
   }
 
   onRunningChanged: {
@@ -102,7 +82,9 @@ Process {
   property Timer watchdog: Timer {
     interval: (proc.deadline + proc.killAfter + 5) * 1000
     onTriggered: {
-      if (proc.running) proc.killGroup()
+      // The supervisor, still running and so not yet reaped: its guard then
+      // ends the rest of the run's group.
+      if (proc.running) proc.signal(9)
       proc.abandonedRun = proc.run
       proc.settle(proc.run, 137, true)
     }
