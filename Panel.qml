@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -140,9 +141,9 @@ Panel {
   }
   readonly property var card: root.showCard ? root.mma.cardFor(root.eventId) : null
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color accent: Color.accent
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color accent: Commons.Color.accent
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
 
   // Themes pick muted/accent/green for looks, not for legibility on every
   // surface. Text colors are therefore nudged toward a pole (foreground, or
@@ -163,12 +164,12 @@ Panel {
     }
     return pole
   }
-  readonly property color surface: Color.background
-  readonly property color surfaceSelected: Qt.tint(Color.background, Qt.alpha(Color.accent, 0.18))
+  readonly property color surface: Commons.Color.background
+  readonly property color surfaceSelected: Qt.tint(Commons.Color.background, Qt.alpha(Commons.Color.accent, 0.18))
   readonly property color pole: root.contrast("#000000", root.surface) > root.contrast("#ffffff", root.surface) ? "#000000" : "#ffffff"
-  readonly property color dim: root.readable(Color.muted, root.foreground, 4.5)
+  readonly property color dim: root.readable(Commons.Color.muted, root.foreground, 4.5)
   readonly property color good: root.readable("#2ea043", root.pole, 4.5)
-  readonly property color accentText: root.readable(Color.accent, root.foreground, 4.5)
+  readonly property color accentText: root.readable(Commons.Color.accent, root.foreground, 4.5)
 
   // Text size is offered as named sizes; every font size in the panel is
   // scaled by the matching factor.
@@ -1037,7 +1038,7 @@ Panel {
                     anchors.centerIn: parent
                     visible: orgRow.on
                     text: "✓"
-                    color: Color.background
+                    color: Commons.Color.background
                     font.family: root.fontFamily
                     font.pixelSize: root.fs(Style.font.bodySmall)
                     font.bold: true

@@ -69,8 +69,11 @@ BarWidget {
 
   readonly property var nextEvent: root.service ? Model.nextEvent(root.service.events) : null
 
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  // On a left/right bar the widget fills the bar's width and stacks along its
+  // length; on a top/bottom bar it fills the bar's height. The icon glyph sits
+  // in an icon-sized slot either way, so it needs no rotation or reflow.
+  implicitWidth: root.vertical ? root.barSize : button.implicitWidth
+  implicitHeight: root.vertical ? button.implicitHeight : root.barSize
   onBarChanged: injectPanel()
   onSettingsChanged: injectPanel()
   onServiceChanged: injectPanel()
