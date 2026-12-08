@@ -69,27 +69,25 @@ exec {unused}<&-
 # COMMAND must not inherit the pipe's write end, or the guard would wait for it
 # too: bash keeps coprocess descriptors out of later commands, and this closes
 # it there explicitly all the same.
+#
+# The timers are never signalled by pid: bash may already have reaped one that
+# has just ended, and its pid could by then be someone else's. A timer left
+# running when this script exits is in the group, so the guard ends it with the
+# rest; it holds none of the caller's descriptors meanwhile.
 "$@" {life}>&- &
 cmd=$!
-sleep "$deadline" {life}>&- &
+sleep "$deadline" {life}>&- < /dev/null > /dev/null 2>&1 &
 timer=$!
 
 wait -n -p done "$cmd" "$timer"
 status=$?
-if [ "${done:-}" = "$cmd" ]; then
-  # $timer is an unreaped child: its pid cannot have been reused.
-  kill "$timer" 2> /dev/null
-  exit "$status"
-fi
+[ "${done:-}" = "$cmd" ] && exit "$status"
 
 # Deadline. Ignore SIGTERM here first: this script is in the group too.
 trap '' TERM
 kill -TERM 0 2> /dev/null
-sleep "$grace" {life}>&- &
+sleep "$grace" {life}>&- < /dev/null > /dev/null 2>&1 &
 timer=$!
 wait -n -p done "$cmd" "$timer"
-if [ "${done:-}" = "$cmd" ]; then
-  kill "$timer" 2> /dev/null
-  exit 124
-fi
+[ "${done:-}" = "$cmd" ] && exit 124
 exit 137
